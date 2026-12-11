@@ -5925,6 +5925,43 @@
     if (Math.abs(glareTilt) < 0.002) glareTilt = 0;
   }
 
+  // Centre, principal axis and stretch of a drop outline (points relative to the
+  // drop centre). A circle of radius r gives sx = sy = 1.
+  function outlineEllipseFit(outline, r) {
+    const n = outline.length;
+    let cx = 0;
+    let cy = 0;
+    for (const p of outline) { cx += p.x; cy += p.y; }
+    cx /= n;
+    cy /= n;
+    let xx = 0;
+    let yy = 0;
+    let xy = 0;
+    for (const p of outline) {
+      const dx = p.x - cx;
+      const dy = p.y - cy;
+      xx += dx * dx;
+      yy += dy * dy;
+      xy += dx * dy;
+    }
+    xx /= n;
+    yy /= n;
+    xy /= n;
+    const mean = (xx + yy) / 2;
+    const diff = Math.sqrt(((xx - yy) / 2) ** 2 + xy * xy);
+    const l1 = mean + diff;
+    const l2 = Math.max(0, mean - diff);
+    const base = r * r / 2;
+    if (!(base > 0)) return null;
+    return {
+      cx,
+      cy,
+      angle: 0.5 * Math.atan2(2 * xy, xx - yy),
+      sx: Math.max(0.55, Math.min(1.7, Math.sqrt(l1 / base))),
+      sy: Math.max(0.55, Math.min(1.7, Math.sqrt(l2 / base))),
+    };
+  }
+
   function drawPinnedReflection(image, blob, alpha) {
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -5988,9 +6025,19 @@
     const image = originalImages["drop_reflection.png"];
     if (!image?.complete || !image.naturalWidth || !image.naturalHeight) return false;
     if (isIOSDevice) {
-      // iOS keeps the single-drawImage path, but with the same flip/rotation as
-      // everywhere else (the texture is stored upside down).
+      // iOS keeps a single drawImage (no per-triangle clips), but the highlight
+      // still stretches with the drop: fit an ellipse to the outline and map the
+      // round reflection onto it.
+      ctx.save();
+      const fit = outline?.length >= 6 ? outlineEllipseFit(outline, blob.r) : null;
+      if (fit) {
+        ctx.translate(fit.cx, fit.cy);
+        ctx.rotate(fit.angle);
+        ctx.scale(fit.sx, fit.sy);
+        ctx.rotate(-fit.angle);
+      }
       drawPinnedReflection(image, blob, alpha);
+      ctx.restore();
       return true;
     }
     let blend = 1;
