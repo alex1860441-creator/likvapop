@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#050505" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="screen-orientation" content="portrait" />
+    <meta name="x5-orientation" content="portrait" />
+    <title>LikvaPop</title>
+    <script>
+      (() => {
+        // Every Telegram client (mobile, desktop, web) passes tgWebAppData in the URL hash.
+        const telegramHost = Boolean(window.TelegramWebviewProxy)
+          || /tgWebAppData|tgWebAppPlatform/.test(location.hash || "")
+          || /Telegram|TgWebView|TelegramBot/i.test(navigator.userAgent || "" );
+        if (telegramHost) {
+          document.write('<script src="https://telegram.org/js/telegram-web-app.js"><\/script>');
+        }
+      })();
+    </script>
+    <script>
+      (() => {
+        const nativePreview = new URLSearchParams(location.search).has("native-preview");
+        const isNative = nativePreview || Boolean(window.Capacitor?.isNativePlatform?.());
+        const webApp = window.Telegram?.WebApp;
+        const telegramLikeUserAgent = /Telegram|TgWebView|TelegramBot/i.test(navigator.userAgent || "");
+        const isTelegram = Boolean(webApp && (
+          webApp.initData
+          || webApp.initDataUnsafe?.query_id
+          || (webApp.platform && webApp.platform !== "unknown")
+          || telegramLikeUserAgent
+        ));
+        if (isNative) document.documentElement.classList.add("native-app");
+        else if (isTelegram) document.documentElement.classList.add("telegram-webapp");
+        else document.documentElement.classList.add("browser-preview");
+      })();
+    </script>
+    <link rel="stylesheet" href="styles.css?v=tg-202612110918" />
+    <link rel="icon" type="image/png" href="assets/logo_menu.png" />
+  </head>
+  <body>
+    <main class="shell">
+      <canvas id="game" width="393" height="852" aria-label="LikvaPop game"></canvas>
+    </main>
+    <script src="hskVocabulary.js"></script>
+    <script src="ieltsVocabulary.js"></script>
+    <script src="educationMatching.js"></script>
+    <script src="educationMode.js?v=tg-202612110918"></script>
+    <script src="src/liquaReference/liquaReferenceFlags.js"></script>
+    <script src="src/liquaReference/liquaReferencePhysics.js"></script>
+    <script src="src/liquaReference/liquaReferenceDrops.js"></script>
+    <script src="src/liquaReference/liquaReferenceLevels.js"></script>
+    <script src="src/liquaReference/liquaReferencePowerUps.js"></script>
+    <script src="src/liquaReference/liquaReferenceRules.js"></script>
+    <script src="game.js?v=tg-202612110918"></script>
+  </body>
+</html>
