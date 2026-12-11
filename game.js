@@ -19,7 +19,8 @@
     || /iPhone|iPad|iPod/i.test(navigator.userAgent)
     || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   const lowPerformanceMode = isTelegramWebApp || isCoarseMobile;
-  const debugPerf = false;
+  const debugPerf = false
+    || window.Telegram?.WebApp?.initDataUnsafe?.start_param === "perf";
   const perfStats = { frames: 0, cpuMs: 0, physicsMs: 0, steps: 0, longFrames: 0, flatReflections: 0, warpedReflections: 0, startedAt: performance.now() };
   const debugLiquaReference = false;
   const liquaReference = window.LIQUA_REFERENCE || null;
@@ -152,6 +153,27 @@
   }
   originalImages["bl_music_shadow.png"] = new Image();
   originalImages["bl_music_shadow.png"].src = `${ORIGINAL_ASSET_ROOT}/bl_music_shadow.png`;
+  // Boot loader: the menu appears only once its pictures are in (slow networks,
+  // Telegram), otherwise every texture would show its plain fallback first.
+  const bootImages = [
+    mainBackground, logoPartsImage, menuLevel10Background, settingsIconImage, backArrowIconImage,
+    soundOnIconImage, soundOffIconImage, ...Object.values(originalImages),
+  ];
+  const BOOT_TIMEOUT_MS = 20000;
+  const boot = { startedAt: performance.now(), readyAt: 0, shown: 0 };
+  function bootProgress() {
+    let done = 0;
+    for (const image of bootImages) if (image.complete) done++;
+    return done / bootImages.length;
+  }
+  function bootReady() {
+    if (boot.readyAt) return true;
+    if (bootProgress() >= 1 || performance.now() - boot.startedAt > BOOT_TIMEOUT_MS) {
+      boot.readyAt = performance.now();
+      return true;
+    }
+    return false;
+  }
   // Event groups and volumes recovered from FXSoundMachine::Init in Liqua Pop 1.1.3.
   const sfxEvents = {
     ui: { files: ["fx_68.wav", "fx_68_1.wav", "fx_68_2.wav"], volume: 0.12, minInterval: 0.08 },
@@ -5966,12 +5988,9 @@
     const image = originalImages["drop_reflection.png"];
     if (!image?.complete || !image.naturalWidth || !image.naturalHeight) return false;
     if (isIOSDevice) {
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.globalCompositeOperation = "screen";
-      if (glareTilt) ctx.rotate(glareTilt * GLARE_TILT_ANGLE);
-      ctx.drawImage(image, -blob.r, -blob.r, blob.r * 2, blob.r * 2);
-      ctx.restore();
+      // iOS keeps the single-drawImage path, but with the same flip/rotation as
+      // everywhere else (the texture is stored upside down).
+      drawPinnedReflection(image, blob, alpha);
       return true;
     }
     let blend = 1;
@@ -14499,12 +14518,17 @@
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
+      if (!bootReady()) {
+        drawBootScreen();
+        return;
+      }
       if (state.screen === "menu") drawMenu();
       else if (state.screen === "levelSelect") drawLevelSelect();
       else if (state.screen === "education") educationMode.draw(dt);
       else drawGame(dt);
       drawButtonSplashes();
       drawSceneTransition(now);
+      drawBootFadeOut();
       renderFailureCount = 0;
     } catch (error) {
       recoverFromRenderFailure(error, now);
@@ -14514,6 +14538,52 @@
         drawFlickerDiagnostics(now, dt);
       }
     }
+  }
+
+  function drawBootBackdrop() {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#3f9a2e");
+    g.addColorStop(1, "#16501c");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  function drawBootScreen() {
+    drawBootBackdrop();
+    const time = performance.now() / 1000;
+    const target = bootProgress();
+    boot.shown += (target - boot.shown) * 0.2;
+    drawText("LikvaPop", W / 2, H * 0.4 + Math.sin(time * 2.4) * 3, 34, 0.96);
+    const barW = Math.min(200, W * 0.62);
+    const barH = 10;
+    const x = W / 2 - barW / 2;
+    const y = H * 0.62;
+    ctx.save();
+    roundedRectPath(x, y, barW, barH, barH / 2);
+    ctx.fillStyle = "rgba(0,40,12,0.45)";
+    ctx.fill();
+    const fillW = Math.max(barH, barW * boot.shown);
+    const grad = ctx.createLinearGradient(x, 0, x + barW, 0);
+    grad.addColorStop(0, "#9dff5a");
+    grad.addColorStop(1, "#e8ff5a");
+    roundedRectPath(x, y, fillW, barH, barH / 2);
+    ctx.fillStyle = grad;
+    ctx.fill();
+    roundedRectPath(x + 2, y + 1.5, Math.max(0, fillW - 4), barH * 0.36, barH * 0.2);
+    ctx.fillStyle = "rgba(255,255,255,0.55)";
+    ctx.fill();
+    ctx.restore();
+    drawText(`${Math.round(boot.shown * 100)}%`, W / 2, y + 30, 14, 0.85);
+  }
+
+  // Short cross-fade from the loader into the menu.
+  function drawBootFadeOut() {
+    const age = (performance.now() - boot.readyAt) / 1000;
+    if (age >= 0.45) return;
+    ctx.save();
+    ctx.globalAlpha = 1 - age / 0.45;
+    drawBootBackdrop();
+    ctx.restore();
   }
 
   function drawFlickerDiagnostics(now, dt) {
