@@ -234,6 +234,7 @@
     lost: { kind: "notification", type: "error", ms: [60, 50, 90] },
   };
   const hapticLastFired = new Map();
+  const hapticDiag = { calls: 0, route: "-", error: "" };
 
   // ---- Player statistics (settings -> statistics) ---------------------------------
   const playerStats = (() => {
@@ -292,7 +293,9 @@
     hapticLastFired.set(name, now);
     try {
       const telegramHaptics = window.Telegram?.WebApp?.HapticFeedback;
+      hapticDiag.calls++;
       if (telegramHaptics && window.Telegram?.WebApp?.isVersionAtLeast?.("6.1")) {
+        hapticDiag.route = "tg";
         if (event.kind === "selection") telegramHaptics.selectionChanged();
         else if (event.kind === "notification") telegramHaptics.notificationOccurred(event.type);
         else telegramHaptics.impactOccurred(event.style);
@@ -306,8 +309,11 @@
         return;
       }
       // navigator.vibrate is ignored until the user has interacted with the page.
+      hapticDiag.route = typeof navigator.vibrate === "function" ? "vibrate" : "none";
       if (audioUnlocked && typeof navigator.vibrate === "function") navigator.vibrate(event.ms);
-    } catch {}
+    } catch (error) {
+      hapticDiag.error = String(error?.message || error).slice(0, 40);
+    }
   }
 
   function toggleHaptics() {
@@ -3282,6 +3288,7 @@
     if (now - (sfxLastPlayed.get(name) || -Infinity) < (event.minInterval || 0)) return;
     sfxLastPlayed.set(name, now);
     const file = event.files[Math.floor(Math.random() * event.files.length)];
+    if (playSfxBuffer(file, Math.min(1, event.volume * volumeScale), playbackRate)) return;
     const sound = new Audio(`${ORIGINAL_ASSET_ROOT}/audio/${file}`);
     sound.volume = Math.min(1, event.volume * volumeScale);
     if (playbackRate !== 1) {
@@ -3909,8 +3916,74 @@
 
   function unlockAudio() {
     audioUnlocked = true;
+    initSfxAudioContext();
     syncMusic();
   }
+
+  // ---- Sound effects through Web Audio -------------------------------------------
+  // One AudioContext, unlocked by the first touch, plays every effect. iOS (and
+  // Telegram's WKWebView) block HTMLAudio started outside a touch, ignore its
+  // volume, and a fresh <audio> per pop is expensive there.
+  let sfxAudioCtx = null;
+  let sfxMasterGain = null;
+  const sfxBuffers = new Map();
+  function initSfxAudioContext() {
+    if (sfxAudioCtx) { resumeSfxAudioContext(); return; }
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    try {
+      sfxAudioCtx = new AudioCtx();
+      sfxMasterGain = sfxAudioCtx.createGain();
+      sfxMasterGain.connect(sfxAudioCtx.destination);
+      // A silent blip inside the touch fully unlocks output on iOS.
+      const blip = sfxAudioCtx.createBuffer(1, 1, 22050);
+      const source = sfxAudioCtx.createBufferSource();
+      source.buffer = blip;
+      source.connect(sfxAudioCtx.destination);
+      source.start(0);
+      resumeSfxAudioContext();
+    } catch {
+      sfxAudioCtx = null;
+      return;
+    }
+    const files = new Set();
+    for (const event of Object.values(sfxEvents)) for (const file of event.files) files.add(file);
+    for (const file of files) loadSfxBuffer(file);
+  }
+  function resumeSfxAudioContext() {
+    if (sfxAudioCtx && sfxAudioCtx.state !== "running") {
+      try { sfxAudioCtx.resume?.().catch?.(() => {}); } catch {}
+    }
+  }
+  function loadSfxBuffer(file) {
+    if (sfxBuffers.has(file)) return;
+    sfxBuffers.set(file, null);
+    fetch(`${ORIGINAL_ASSET_ROOT}/audio/${file}`)
+      .then((response) => response.arrayBuffer())
+      .then((data) => new Promise((resolve, reject) => {
+        // Callback form too: older Safari has no promise-returning decodeAudioData.
+        const result = sfxAudioCtx.decodeAudioData(data, resolve, reject);
+        if (result?.then) result.then(resolve, reject);
+      }))
+      .then((buffer) => sfxBuffers.set(file, buffer))
+      .catch(() => sfxBuffers.delete(file));
+  }
+  function playSfxBuffer(file, volume, playbackRate) {
+    const buffer = sfxAudioCtx && sfxBuffers.get(file);
+    if (!buffer) return false;
+    resumeSfxAudioContext();
+    const source = sfxAudioCtx.createBufferSource();
+    source.buffer = buffer;
+    if (playbackRate !== 1) source.playbackRate.value = playbackRate;
+    const gain = sfxAudioCtx.createGain();
+    gain.gain.value = volume;
+    source.connect(gain);
+    gain.connect(sfxMasterGain);
+    source.start(0);
+    return true;
+  }
+  // iOS suspends the context when the app goes to the background: wake it on the next touch.
+  window.addEventListener("pointerdown", resumeSfxAudioContext, { capture: true });
 
   window.addEventListener("pointerdown", unlockAudio, { once: true, capture: true });
   window.addEventListener("keydown", unlockAudio, { once: true, capture: true });
@@ -5975,7 +6048,8 @@
   }
 
   function drawShapeFollowingReflection(image, blob, t, alpha) {
-    const segmentCount = lowPerformanceMode ? 12 : 18;
+    // iOS GPUs pay per clip: fewer, larger triangles there.
+    const segmentCount = isIOSDevice ? 10 : (lowPerformanceMode ? 12 : 18);
     // Same affine map per triangle, but radii grown so the polygon
     // circumscribes the circle (no gaps between chords and the outline).
     const chordGrow = 1 / Math.cos(Math.PI / segmentCount);
@@ -6024,22 +6098,6 @@
   function drawWarpedBlobReflection(blob, t, alpha = 0.72, outline = null) {
     const image = originalImages["drop_reflection.png"];
     if (!image?.complete || !image.naturalWidth || !image.naturalHeight) return false;
-    if (isIOSDevice) {
-      // iOS keeps a single drawImage (no per-triangle clips), but the highlight
-      // still stretches with the drop: fit an ellipse to the outline and map the
-      // round reflection onto it.
-      ctx.save();
-      const fit = outline?.length >= 6 ? outlineEllipseFit(outline, blob.r) : null;
-      if (fit) {
-        ctx.translate(fit.cx, fit.cy);
-        ctx.rotate(fit.angle);
-        ctx.scale(fit.sx, fit.sy);
-        ctx.rotate(-fit.angle);
-      }
-      drawPinnedReflection(image, blob, alpha);
-      ctx.restore();
-      return true;
-    }
     let blend = 1;
     if (outline?.length && blob.r > 0) {
       let minRadius = Infinity;
@@ -14431,6 +14489,8 @@
       resetDaily: (lastClaim = "") => { dailyReward.lastClaim = lastClaim; dailyReward.claimedAt = 0; saveDailyReward(); },
       daily: () => ({ ...dailyReward }),
       stats: () => ({ ...playerStats }),
+      sfx: (name = "pop") => playSfx(name),
+      audio: () => ({ ctx: sfxAudioCtx?.state || null, loaded: [...sfxBuffers.values()].filter(Boolean).length, total: sfxBuffers.size, unlocked: audioUnlocked }),
       openEducation: () => { educationMode.openSetup(); state.screen = "education"; },
       levelSelect: () => enterLevelSelect("ipa"),
       startLevel: (index = 1) => resetGame(ipaLevelSelectItems[index].key),
@@ -14644,6 +14704,7 @@
       `fps ${fpsEstimate}  dpr ${renderDpr.toFixed(2)}  ${canvas.width}x${canvas.height}`,
       `resize ${flickerDiag.resizes}  err ${flickerDiag.renderErrors}  long ${flickerDiag.longFrames}`,
       flickerDiag.lastEvent ? `last: ${flickerDiag.lastEvent} (${((now - flickerDiag.lastEventAt) / 1000).toFixed(0)}s ago)` : "last: -",
+      `tg ${window.Telegram?.WebApp?.version || "-"} ${window.Telegram?.WebApp?.platform || ""}  hap ${hapticsEnabled ? "on" : "off"} ${hapticDiag.route} x${hapticDiag.calls} ${hapticDiag.error}`,
     ];
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -14652,9 +14713,10 @@
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     ctx.fillStyle = recent ? "rgba(160,0,0,0.75)" : "rgba(0,0,0,0.55)";
-    ctx.fillRect(0, canvas.height - fs * 3.6, canvas.width, fs * 3.6);
+    const boxH = fs * (lines.length * 1.15 + 0.15);
+    ctx.fillRect(0, canvas.height - boxH, canvas.width, boxH);
     ctx.fillStyle = "#fff";
-    lines.forEach((line, i) => ctx.fillText(line, 4, canvas.height - fs * 3.5 + i * fs * 1.15));
+    lines.forEach((line, i) => ctx.fillText(line, 4, canvas.height - boxH + fs * 0.1 + i * fs * 1.15));
     ctx.restore();
   }
 
