@@ -77,12 +77,20 @@
       right: (Number(a.right) || 0) + (Number(c.right) || 0),
     };
   }
-  const systemLanguages = navigator.languages?.length ? navigator.languages : [navigator.language || ""];
-  const systemChineseUi = systemLanguages.some((language) => /^zh\b/i.test(language));
-  const systemRussianUi = systemLanguages.some((language) => /^ru\b/i.test(language));
-  const systemKazakhUi = systemLanguages.some((language) => /^kk\b/i.test(language));
-  const systemBelarusianUi = systemLanguages.some((language) => /^be\b/i.test(language));
-  const systemTatarUi = systemLanguages.some((language) => /^tt\b/i.test(language));
+  // Default UI language: the first supported one in the user's own order.
+  // Inside Telegram the account language comes first.
+  const SUPPORTED_UI_LANGUAGES = ["en", "zh", "ru", "kk", "be", "tt"];
+  const systemLanguages = [
+    telegramWebApp?.initDataUnsafe?.user?.language_code || "",
+    ...(navigator.languages?.length ? navigator.languages : [navigator.language || ""]),
+  ];
+  const systemUiLanguage = (() => {
+    for (const language of systemLanguages) {
+      const code = String(language || "").toLowerCase().split(/[-_]/)[0];
+      if (SUPPORTED_UI_LANGUAGES.includes(code)) return code;
+    }
+    return "en";
+  })();
   const savedUiLanguage = (() => {
     try {
       return localStorage.getItem("liquaUiLanguage") || "";
@@ -90,12 +98,7 @@
       return "";
     }
   })();
-  let uiLanguage = ["en", "zh", "ru", "kk", "be", "tt"].includes(savedUiLanguage)
-    ? savedUiLanguage
-    : (systemChineseUi ? "zh"
-      : (systemKazakhUi ? "kk"
-        : (systemBelarusianUi ? "be"
-          : (systemTatarUi ? "tt" : (systemRussianUi ? "ru" : "en")))));
+  let uiLanguage = SUPPORTED_UI_LANGUAGES.includes(savedUiLanguage) ? savedUiLanguage : systemUiLanguage;
   let isChineseUi = uiLanguage === "zh";
   let isRussianUi = uiLanguage === "ru";
   let isKazakhUi = uiLanguage === "kk";
@@ -5686,7 +5689,7 @@
       && !state.infoOpen
       && !state.settingsOpen
       && !sceneTransition.active
-      && (dailyRewardAvailable() || performance.now() - dailyReward.claimedAt < 900);
+      && (dailyRewardAvailable() || (dailyReward.claimedAt > 0 && performance.now() - dailyReward.claimedAt < 900));
   }
 
   function dailyPopupRect() {
